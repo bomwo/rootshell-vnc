@@ -4,6 +4,14 @@
 
 [설치 및 사용법](시작하기.md) · [변경 코드 보기](https://github.com/bomwo/rootshell-vnc/commit/b2b857d) · [원본 문서](#rootshellvnc)
 
+## 앱 화면
+
+| ① 연결 설정 | ② 트랙패드 조작 | ③ 빠른 입력 |
+| :---: | :---: | :---: |
+| [![접속 정보와 전송 모드 선택](docs/screenshots/login.png)](docs/screenshots/login.png) | [![전용 트랙패드와 단축키](docs/screenshots/pad.png)](docs/screenshots/pad.png) | [![한글·영문 빠른 입력창](docs/screenshots/entry.png)](docs/screenshots/entry.png) |
+
+iPhone 17 시뮬레이터에서 Mini Remote를 실행해 캡처했습니다. 개인 접속 정보는 비워 두었고, 원격 화면에는 로컬 테스트 서버가 전송한 예시 터미널을 표시했습니다. 이미지를 누르면 크게 볼 수 있습니다.
+
 ## 원본과 달라진 점
 
 [원본 iOS 예제와 라이브러리의 기준 커밋](https://github.com/kitknox/rootshell-vnc/tree/cc051825c4b5bb104ac4f135c6c7525cc8121a7f)과 비교했습니다.
