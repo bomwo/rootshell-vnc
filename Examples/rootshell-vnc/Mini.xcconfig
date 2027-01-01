@@ -1,0 +1,2 @@
+MINI_BUNDLE_ID = org.example.MiniRemote
+#include? "Local.xcconfig"

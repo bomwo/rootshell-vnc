@@ -64,6 +64,13 @@ public struct RemoteDesktopView: View {
     @Environment(\.scenePhase) private var scenePhase
     #endif
 
+    @Environment(\.verticalSizeClass) private var miniVertical
+    @AppStorage("miniReverseCursor") private var reverseCursor = true
+    @AppStorage("miniReverseScroll") private var reverseScroll = false
+    @State private var miniZoomed = false
+    @State private var miniCompose = false
+    @State private var liveEntry = false
+    @State private var miniExpanded = true
     @State private var viewport = RemoteViewportState()
     /// Height at the bottom that a docked HUD bar keeps clear of the fitted screen.
     @State private var hudReserve: CGFloat = 0
@@ -317,6 +324,75 @@ public struct RemoteDesktopView: View {
         }
     }
 
+    #if os(iOS) && !targetEnvironment(macCatalyst)
+    private var miniDock: some View {
+        VStack(spacing: 6) {
+            HStack(spacing: 6) {
+                Button { liveEntry = true } label: { Image(systemName: "keyboard") }.accessibilityLabel("빠른 입력")
+                Button("한글") { miniCompose = true }
+                Button("앱 전환") { keyboardHandler.handleMenuShortcut(.switchApp) }
+                Button { keyboardHandler.handleMenuShortcut(.spotlight) } label: { Image(systemName: "magnifyingglass") }
+                Spacer(minLength: 0)
+                Button {
+                    if !viewport.isIdentity { viewport.reset() }
+                    else if let view = trackpadDragLock.inputView {
+                        let size = view.bounds.size
+                        viewport.zoom(by: 1.85, around: CGPoint(x: size.width/2, y: size.height/2),
+                                      viewSize: size, framebufferSize: session.presentedFramebufferSize)
+                    }
+                } label: { Image(systemName: viewport.isIdentity ? "plus.magnifyingglass" : "arrow.down.right.and.arrow.up.left") }
+                Button { miniExpanded.toggle() } label: { Image(systemName: miniExpanded ? "chevron.down" : "chevron.up") }
+            }.font(.subheadline.bold()).foregroundStyle(.mint)
+            if miniExpanded {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach([RemoteMenuShortcut.escape, .tab, .copy, .paste, .undo, .selectAll, .enter, .backspace], id: \.self) { key in
+                            Button(miniTitle(key)) { keyboardHandler.handleMenuShortcut(key) }
+                        }
+                    }
+                }
+                if pointerMode == .trackpad {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 18).fill(.white.opacity(0.065))
+                        VStack(spacing: 6) {
+                            Image(systemName: "hand.draw").font(.title2)
+                            Text("한 손가락 이동  ·  두 손가락 스크롤").font(.caption)
+                        }.foregroundStyle(.secondary)
+                        MiniPad(lock: trackpadDragLock)
+                    }.frame(height: 132)
+                    HStack {
+                        Button { trackpadDragLock.inputView?.miniClick(false) } label: { Text("좌클릭").frame(maxWidth: .infinity) }
+                        Button { trackpadDragLock.inputView?.miniClick(true) } label: { Text("우클릭").frame(maxWidth: .infinity) }
+                    }
+                }
+            }
+        }.font(.subheadline.weight(.medium)).buttonStyle(.bordered)
+        .padding(10).background(Color(red: 0.04, green: 0.08, blue: 0.12))
+        .environment(\.colorScheme, .dark)
+        .sheet(isPresented: $miniCompose) {
+            MiniComposer { text in
+                guard await session.sendMiniDraft(text) else { return false }
+                keyboardHandler.handleMenuShortcut(.paste)
+                miniCompose = false
+                return true
+            }.presentationDetents([.medium, .large])
+        }
+    }
+
+    private func miniTitle(_ key: RemoteMenuShortcut) -> String {
+        switch key {
+        case .escape: "Esc"
+        case .tab: "Tab"
+        case .copy: "⌘C"
+        case .paste: "⌘V"
+        case .undo: "⌘Z"
+        case .selectAll: "⌘A"
+        case .enter: "↵"
+        default: "⌫"
+        }
+    }
+    #endif
+
     private var desktop: some View {
         VStack(spacing: 0) {
             GeometryReader { geometry in
@@ -410,6 +486,13 @@ public struct RemoteDesktopView: View {
                 // The viewport survives a missing display. The window may
                 // have resized while this GeometryReader was absent.
                 .onChange(of: framebufferSize, initial: true) { _, newSize in
+                    if !miniZoomed, newSize.width > 0, newSize.height > 0, contentSize.width > 0 {
+                        miniZoomed = true
+                        if contentSize.width < 550 && newSize.width > newSize.height {
+                            viewport.zoom(by: 1.75, around: CGPoint(x: contentSize.width/2, y: contentSize.height/2),
+                                          viewSize: contentSize, framebufferSize: newSize)
+                        }
+                    }
                     viewport.clampOffset(
                         viewSize: contentSize,
                         framebufferSize: newSize)
@@ -474,6 +557,11 @@ public struct RemoteDesktopView: View {
                 }
             }
 
+            #if os(iOS) && !targetEnvironment(macCatalyst)
+            if miniVertical != .compact && !keyboardActive && session.connectionState.isConnected {
+                miniDock
+            }
+            #endif
             #if canImport(UIKit)
             if keyboardAvoidanceMode == .automatic {
                 Color.clear
@@ -486,6 +574,13 @@ public struct RemoteDesktopView: View {
             }
             #endif
         }
+        #if os(iOS) && !targetEnvironment(macCatalyst)
+        .sheet(isPresented: $liveEntry) {
+            MiniLiveEntry(session: session, keys: keyboardHandler)
+                .presentationDetents([.height(205), .medium])
+                .interactiveDismissDisabled()
+        }
+        #endif
         // Two-way sync with the host-visible keyboard request. The local
         // @State stays authoritative for HUD-driven changes; the equality
         // guards prevent onChange ping-pong between the two sources.
@@ -806,6 +901,13 @@ public struct RemoteDesktopView: View {
             sessionActions: {
                 #if os(iOS) && !targetEnvironment(macCatalyst)
                 if pointerMode == .trackpad, session.connectionState.isConnected {
+                    Button("빠른 입력") { liveEntry = true }
+                    Menu {
+                        Toggle("한 손가락 커서 반전", isOn: $reverseCursor)
+                        Toggle("두 손가락 스크롤 반전", isOn: $reverseScroll)
+                    } label: {
+                        Label("트랙패드 방향", systemImage: "arrow.up.and.down.and.arrow.left.and.right")
+                    }
                     Button {
                         trackpadDragLock.inputView?.toggleTrackpadDragLock()
                         if trackpadDragLock.isHeld {
@@ -1594,6 +1696,67 @@ private struct AdaptiveDisplayView: View {
 private extension UnitPoint {
     func point(in size: CGSize) -> CGPoint {
         CGPoint(x: x * size.width, y: y * size.height)
+    }
+}
+#endif
+
+#if os(iOS) && !targetEnvironment(macCatalyst)
+private struct MiniPad: UIViewRepresentable {
+    let lock: TrackpadDragLock
+    func makeCoordinator() -> Handler { Handler(lock) }
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.isMultipleTouchEnabled = true
+        let h = context.coordinator
+        let pan = UIPanGestureRecognizer(target: h, action: #selector(Handler.move(_:)))
+        pan.maximumNumberOfTouches = 1
+        let scroll = UIPanGestureRecognizer(target: h, action: #selector(Handler.scroll(_:)))
+        scroll.minimumNumberOfTouches = 2
+        scroll.maximumNumberOfTouches = 2
+        view.addGestureRecognizer(pan)
+        view.addGestureRecognizer(scroll)
+        for count in 1...2 {
+            let tap = UITapGestureRecognizer(target: h, action: #selector(Handler.click(_:)))
+            tap.numberOfTouchesRequired = count
+            view.addGestureRecognizer(tap)
+        }
+        return view
+    }
+    func updateUIView(_ view: UIView, context: Context) {}
+    @MainActor final class Handler: NSObject {
+        let lock: TrackpadDragLock
+        init(_ lock: TrackpadDragLock) { self.lock = lock }
+        @objc func move(_ pan: UIPanGestureRecognizer) {
+            guard pan.state == .began || pan.state == .changed else { return }
+            lock.inputView?.miniMove(pan.translation(in: pan.view), start: pan.state == .began)
+        }
+        @objc func click(_ tap: UITapGestureRecognizer) { lock.inputView?.miniClick(tap.numberOfTouchesRequired == 2) }
+        @objc func scroll(_ pan: UIPanGestureRecognizer) { lock.inputView?.miniScroll(pan) }
+    }
+}
+private struct MiniComposer: View {
+    @State private var draft = ""
+    @FocusState private var focused: Bool
+    @Environment(\.dismiss) private var dismiss
+    @State private var busy = false
+    @State private var failed = false
+    let send: @MainActor (String) async -> Bool
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading) {
+                Text("맥에서 입력할 곳을 먼저 클릭하세요. 전송하면 맥 클립보드가 바뀝니다.")
+                    .font(.footnote).foregroundStyle(.secondary)
+                if failed { Text("전송 실패 · 연결을 확인하세요").foregroundStyle(.red) }
+                TextEditor(text: $draft).disabled(busy).focused($focused).font(.body)
+            }.padding().navigationTitle("한글 입력").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("취소") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) { Button("붙여넣기") {
+                    busy = true
+                    Task { failed = !(await send(draft)); busy = false }
+                }.disabled(draft.isEmpty || busy) }
+            }.onAppear { focused = true }
+        }
     }
 }
 #endif

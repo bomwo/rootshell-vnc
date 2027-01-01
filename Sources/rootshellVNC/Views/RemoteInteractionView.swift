@@ -201,6 +201,8 @@ final class RemoteInputUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate,
     /// Recognizer translation already folded into the cursor. The recognizer
     /// reports cumulative translation; relative motion needs the difference
     /// between callbacks.
+    private var miniCursorSign: CGFloat = 1
+    private var miniScrollSign: CGFloat = 1
     private var trackpadConsumedTranslation = CGPoint.zero
     /// What the server has said about its pointer. A pointer nobody has
     /// described yet earns a locally drawn arrow so relative input has
@@ -3721,6 +3723,25 @@ final class RemoteInputUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate,
         }
     }
 
+    func miniMove(_ delta: CGPoint, start: Bool) {
+        if start {
+            catchMomentumFlingIfActive()
+            beginTrackpadStroke(from: .zero)
+            revealTrackpadCursorIfOffscreen()
+        }
+        if moveTrackpadCursor(to: delta) {
+            sendTrackpadPointer(buttonHeld: trackpadDragLock?.isHeld == true)
+        }
+    }
+
+    func miniClick(_ right: Bool) {
+        guard trackpadDragLock?.isHeld != true, let p = trackpadWirePoint() else { return }
+        if right { touchHandler.handleRightClick(x: p.x, y: p.y) }
+        else { touchHandler.handleTap(x: p.x, y: p.y) }
+    }
+
+    func miniScroll(_ pan: UIPanGestureRecognizer) { handleTrackpadScroll(pan) }
+
     @objc private func handleTrackpadTap(_ recognizer: UITapGestureRecognizer) {
         guard trackpadDragLock?.isHeld != true,
               recognizer.state == .ended,
@@ -3750,6 +3771,7 @@ final class RemoteInputUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate,
         stopEdgeScrolling()
         switch recognizer.state {
         case .began:
+            miniScrollSign = UserDefaults.standard.bool(forKey: "miniReverseScroll") ? -1 : 1
             if momentumScrollPhaseActive {
                 endMomentumScrollPhase()
                 finishScrollInteraction()
@@ -3758,7 +3780,8 @@ final class RemoteInputUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate,
             momentumCatchTimestamp = 0
             activeScrollRecognizer = recognizer
             activeScrollUsesDirectTouch = true
-            let translation = recognizer.translation(in: self)
+            let raw = recognizer.translation(in: self)
+            let translation = CGPoint(x: raw.x * miniScrollSign, y: raw.y * miniScrollSign)
             let now = CACurrentMediaTime()
             releaseVelocityEstimator.reset()
             releaseVelocityEstimator.record(position: translation, at: now)
@@ -3771,7 +3794,8 @@ final class RemoteInputUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate,
                 overridingScrollPoint: trackpadWirePoint())
         case .changed:
             guard activeScrollRecognizer === recognizer else { return }
-            let translation = recognizer.translation(in: self)
+            let raw = recognizer.translation(in: self)
+            let translation = CGPoint(x: raw.x * miniScrollSign, y: raw.y * miniScrollSign)
             let now = CACurrentMediaTime()
             let deltaX = translation.x - previousScrollTranslation.x
             let deltaY = translation.y - previousScrollTranslation.y
@@ -3826,6 +3850,7 @@ final class RemoteInputUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate,
     }
 
     private func beginTrackpadStroke(from translation: CGPoint) {
+        miniCursorSign = (UserDefaults.standard.object(forKey: "miniReverseCursor") as? Bool ?? true) ? -1 : 1
         trackpadConsumedTranslation = translation
         trackpadVelocity.reset()
     }
@@ -3853,8 +3878,8 @@ final class RemoteInputUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate,
     private func moveTrackpadCursor(to translation: CGPoint) -> Bool {
         guard var model = trackpadModel else { return false }
         let delta = CGPoint(
-            x: translation.x - trackpadConsumedTranslation.x,
-            y: translation.y - trackpadConsumedTranslation.y)
+            x: (translation.x - trackpadConsumedTranslation.x) * miniCursorSign,
+            y: (translation.y - trackpadConsumedTranslation.y) * miniCursorSign)
         trackpadConsumedTranslation = translation
         let velocity = trackpadVelocity.record(
             translation: delta,

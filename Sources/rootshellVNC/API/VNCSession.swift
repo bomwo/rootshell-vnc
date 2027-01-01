@@ -2329,6 +2329,18 @@ public final class VNCSession {
         enqueueInput(.magnify(event))
     }
 
+    func sendMiniDraft(_ text: String) async -> Bool {
+        guard let transportSession, connectionState.isConnected else { return false }
+        let generation = connectionGeneration
+        pendingClipboardUploads += 1
+        defer { if generation == connectionGeneration { pendingClipboardUploads -= 1 } }
+        do {
+            try await transportSession.sendClipboard(.text(text))
+            try await Task.sleep(for: .milliseconds(140))
+            return connectionState.isConnected && generation == connectionGeneration
+        } catch { return false }
+    }
+
     /// Send clipboard text to the VNC server.
     ///
     /// - Parameter text: The text to place on the server's clipboard.

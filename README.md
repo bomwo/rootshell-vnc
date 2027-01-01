@@ -1,3 +1,5 @@
+> **Mini Remote** · This fork adapts the iOS example for one-handed Mac control over Tailscale. [한국어 설치 및 사용법](시작하기.md)
+
 # rootshellVNC
 
 `rootshellVNC` is a native Swift VNC client for Apple platforms. It combines an

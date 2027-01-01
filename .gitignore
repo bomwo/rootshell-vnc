@@ -20,3 +20,7 @@ DerivedData/
 
 # Local Debug builds with release optimization (see Package.swift)
 /.optimize-debug
+
+# Personal Mini Remote defaults and signing settings
+/Examples/rootshell-vnc/Local.xcconfig
+/Examples/rootshell-vnc/rootshell-vnc/MiniLocal.plist

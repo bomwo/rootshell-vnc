@@ -7,6 +7,7 @@
 
 import SwiftUI
 import rootshellVNC
+import RFBTransport
 
 #if os(iOS)
 import UIKit
@@ -57,7 +58,7 @@ struct ContentView: View {
         // and battery indicators cannot remain over the remote desktop.
         .statusBarHidden(isFullScreen)
         #endif
-        .task { await autoConnectIfRequested() }
+
         .onChange(of: scenePhase) { _, newPhase in
             #if os(iOS) && !targetEnvironment(macCatalyst)
             updateBackgroundTimeExtension(for: newPhase)
@@ -122,7 +123,7 @@ struct ContentView: View {
     private var standardContent: some View {
         switch session.connectionState {
         case .idle, .disconnected:
-            ConnectionView(session: session)
+            MiniLogin(session: session)
         case .connecting:
             // Black backdrop so the transition into the remote desktop (also
             // black until the first frame) is seamless; the glass card carries
@@ -143,7 +144,7 @@ struct ContentView: View {
                             .truncationMode(.tail)
                     }
                     ToolbarItem(placement: .topBarTrailing) {
-                        Button("Disconnect") {
+                        Button("연결 종료") {
                             session.disconnect()
                         }
                     }
@@ -151,7 +152,7 @@ struct ContentView: View {
         case .disconnecting:
             VStack(spacing: 16) {
                 ProgressView()
-                Text("Disconnecting...")
+                Text("연결 종료 중…")
                     .foregroundStyle(.secondary)
             }
         case .failed(let reason):
@@ -159,12 +160,12 @@ struct ContentView: View {
                 Image(systemName: "exclamationmark.triangle")
                     .font(.largeTitle)
                     .foregroundStyle(.red)
-                Text("Connection Failed")
+                Text("연결 실패")
                     .font(.headline)
                 Text(reason)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
-                Button("Try Again") {
+                Button("다시 시도") {
                     session.retryConnection()
                     // Initial connection failures intentionally discard their
                     // credentials, so return to the form when there is no
@@ -184,11 +185,13 @@ struct ContentView: View {
             session: session,
             isFullScreen: isFullScreen,
             toggleFullScreen: toggleFullScreen,
-            clipboardSynchronizer: clipboardSynchronizer)
+            clipboardSynchronizer: clipboardSynchronizer,
+            initialViewportPanningMode: .continuous,
+            initialPointerMode: .trackpad, pointerSpeed: 1.15, cursorHeight: 24)
             // RemoteDesktopView applies its own dock-aware keyboard inset.
             // Ignore the system regions here so SwiftUI does not reserve a
             // full keyboard-sized area for a detached iPad keyboard.
-            .ignoresSafeArea(isFullScreen ? .all : .keyboard)
+            .ignoresSafeArea(.keyboard)
             .persistentSystemOverlays(isFullScreen ? .hidden : .automatic)
             .animation(.easeInOut(duration: 0.2), value: isFullScreen)
     }
@@ -232,22 +235,7 @@ struct ContentView: View {
     }
     #endif
 
-    /// Debug/testing hook: auto-connect from environment variables so the app
-    /// can be launched headlessly in the simulator against a test server.
-    private func autoConnectIfRequested() async {
-        #if DEBUG
-        guard case .idle = session.connectionState else { return }
-        let env = ProcessInfo.processInfo.environment
-        guard let host = env["VNC_AUTOCONNECT_HOST"], !host.isEmpty else { return }
-        let credentials = VNCCredentials(
-            host: host,
-            port: UInt16(env["VNC_AUTOCONNECT_PORT"] ?? "5900") ?? 5900,
-            password: env["VNC_AUTOCONNECT_PASSWORD"] ?? "",
-            username: env["VNC_AUTOCONNECT_USER"].flatMap { $0.isEmpty ? nil : $0 }
-        )
-        try? await session.connect(credentials: credentials)
-        #endif
-    }
+
 }
 
 #if os(iOS) && !targetEnvironment(macCatalyst)
@@ -285,4 +273,82 @@ private final class BackgroundTimeExtension {
 
 #Preview {
     ContentView()
+}
+
+private struct MiniLogin: View {
+    let session: VNCSession
+    private static let defaults: [String: String] = {
+        guard let file = Bundle.main.url(forResource: "MiniLocal", withExtension: "plist"),
+              let data = try? Data(contentsOf: file) else { return [:] }
+        return (try? PropertyListDecoder().decode([String: String].self, from: data)) ?? [:]
+    }()
+    @State private var user = MiniLogin.defaults["user"] ?? ""
+    @AppStorage("networkProfile") private var profile = 0
+    @State private var password = ""
+    @State private var busy = false
+    @State private var error = ""
+    @FocusState private var editing: Bool
+    @State private var host = MiniLogin.defaults["host"] ?? ""
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                Label("MINI REMOTE", systemImage: "point.3.connected.trianglepath.dotted")
+                    .font(.caption.bold()).tracking(2).foregroundStyle(.mint)
+                HStack {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Mac mini").font(.largeTitle.bold())
+                        TextField("Tailscale IP / hostname", text: $host)
+                            .font(.body.monospaced()).foregroundStyle(.secondary)
+                            .keyboardType(.asciiCapable).textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    }
+                    Spacer()
+                    Image(systemName: "macmini.fill").font(.system(size: 52)).foregroundStyle(.mint)
+                }.padding(.vertical, 12)
+                VStack(spacing: 16) {
+                    TextField("Mac 계정 이름", text: $user)
+                        .textContentType(.username).textInputAutocapitalization(.never).autocorrectionDisabled()
+                        .submitLabel(.next).onSubmit { editing = true }
+                    Divider()
+                    SecureField("Mac 로그인 암호", text: $password)
+                        .textContentType(.password).focused($editing).submitLabel(.go).onSubmit(connect)
+                }.padding(20).background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 20))
+                Picker("전송 모드", selection: $profile) {
+                    Text("모바일").tag(0)
+                    Text("고화질").tag(1)
+                    Text("안정 연결").tag(2)
+                }.pickerStyle(.segmented)
+                Text(["데이터 절약 · 오디오 끔", "빠른 Wi-Fi · 원본 대역폭", "화면이 끊길 때 · TCP 자동 해상도"][profile])
+                    .font(.caption).foregroundStyle(.secondary)
+                Button(action: connect) {
+                    Label(busy ? "연결 중…" : "화면 연결", systemImage: "desktopcomputer")
+                        .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 10)
+                }.buttonStyle(.borderedProminent).tint(.mint).foregroundStyle(.black).disabled(!ready)
+                if !error.isEmpty { Text(error).foregroundStyle(.orange) }
+                Label("아이폰에서 Tailscale을 켜 주세요. Mac 로그인 암호는 기기에 저장하지 않습니다.", systemImage: "lock.shield")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }.frame(maxWidth: 440).padding(24).padding(.top, 32).frame(maxWidth: .infinity)
+        }.background(Color(red: 0.04, green: 0.08, blue: 0.12).ignoresSafeArea())
+        .preferredColorScheme(.dark)
+    }
+
+    private var ready: Bool { !busy && !host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !user.isEmpty && !password.isEmpty }
+    private func connect() {
+        guard ready else { return }
+        busy = true
+        editing = false
+        session.configuration = VNCConfiguration(
+            videoQualityMode: profile == 2 ? .standard : .adaptive,
+            highPerformanceBandwidth: profile == 0 ? .constrained : .full,
+            streamResolution: .automatic, enableRemoteAudio: profile == 1,
+            targetFrameRate: profile == 2 ? 30 : 60)
+        let login = VNCCredentials(host: host.trimmingCharacters(in: .whitespacesAndNewlines), port: 5900, password: password, username: user)
+        password = ""
+        Task {
+            defer { busy = false }
+            do { try await session.connect(credentials: login) }
+            catch { self.error = error.localizedDescription }
+        }
+    }
 }
